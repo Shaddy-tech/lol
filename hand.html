@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Hand-Tracked Ethereal Particles</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+        }
+    }
+    </script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #ui {
+            position: absolute;
+            top: 20px; width: 100%; text-align: center;
+            color: white; pointer-events: none; z-index: 10;
+        }
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #0ff; font-size: 20px;
+        }
+        #video-preview {
+            position: absolute; bottom: 10px; right: 10px;
+            width: 160px; height: 120px; border: 2px solid #333;
+            transform: scaleX(-1); /* Mirror view */
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <h1>Ethereal Particles</h1>
+    <p>🖐 Open Hand: Orbit | ✊ Make a Fist: Implode & Change Shape</p>
+</div>
+<div id="loading">Requesting Camera & AI...</div>
+<video id="video" style="display:none"></video>
+
+<script type="module">
+    import * as THREE from 'three';
+
+    // --- Configuration ---
+    const PARTICLE_COUNT = 5000;
+    let isFist = false;
+    let wasFist = false;
+    let currentShapeIndex = 0;
+    let hue = 0.6;
+
+    // --- Three.js Scene Setup ---
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.z = 15;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    // --- Particle Logic ---
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+    for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+        positions[i] = (Math.random() - 0.5) * 30;
+        colors[i] = 1;
+    }
+
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const material = new THREE.PointsMaterial({
+        size: 0.12,
+        vertexColors: true,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        opacity: 0.8
+    });
+
+    const particleSystem = new THREE.Points(geometry, material);
+    scene.add(particleSystem);
+
+    // --- Shapes ---
+    const shapes = [
+        () => ({ // Sphere
+            r: 5, 
+            theta: Math.random() * Math.PI * 2, 
+            phi: Math.acos((Math.random() * 2) - 1),
+            get x() { return this.r * Math.sin(this.phi) * Math.cos(this.theta) },
+            get y() { return this.r * Math.sin(this.phi) * Math.sin(this.theta) },
+            get z() { return this.r * Math.cos(this.phi) }
+        }),
+        () => ({ // Cube
+            x: (Math.random() - 0.5) * 8,
+            y: (Math.random() - 0.5) * 8,
+            z: (Math.random() - 0.5) * 8
+        }),
+        () => { // Ring
+            const t = Math.random() * Math.PI * 2;
+            const r = 7 + Math.random();
+            return { x: r * Math.cos(t), y: (Math.random() - 0.5) * 2, z: r * Math.sin(t) };
+        }
+    ];
+
+    function setTargetShape() {
+        const generator = shapes[currentShapeIndex % shapes.length];
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const p = generator();
+            targetPositions[i * 3] = p.x;
+            targetPositions[i * 3 + 1] = p.y;
+            targetPositions[i * 3 + 2] = p.z;
+        }
+    }
+    setTargetShape();
+
+    // --- Hand Tracking ---
+    const videoElement = document.getElementById('video');
+    const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5 });
+    hands.onResults((results) => {
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const lm = results.multiHandLandmarks[0];
+            
+            // Move system to hand (Mirroring X)
+            const targetX = (1 - lm[0].x * 2) * 15;
+            const targetY = (1 - lm[0].y * 2) * 10;
+            particleSystem.position.x += (targetX - particleSystem.position.x) * 0.1;
+            particleSystem.position.y += (targetY - particleSystem.position.y) * 0.1;
+
+            // Fist logic: Distance between Wrist (0) and Middle Tip (12)
+            const dist = Math.sqrt(Math.pow(lm[12].x - lm[0].x, 2) + Math.pow(lm[12].y - lm[0].y, 2));
+            isFist = dist < 0.15;
+        } else {
+            isFist = false;
+        }
+    });
+
+    const cameraTrack = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        width: 640, height: 480
+    });
+    cameraTrack.start();
+
+    // --- Animation Loop ---
+    function animate() {
+        requestAnimationFrame(animate);
+        
+        if (isFist && !wasFist) { /* Prep for switch */ }
+        if (!isFist && wasFist) {
+            currentShapeIndex++;
+            setTargetShape();
+            hue = Math.random();
+        }
+        wasFist = isFist;
+
+        const posAttr = geometry.attributes.position;
+        const colAttr = geometry.attributes.color;
+        const c = new THREE.Color().setHSL(hue, 0.8, 0.5);
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            let tx = isFist ? 0 : targetPositions[i3];
+            let ty = isFist ? 0 : targetPositions[i3 + 1];
+            let tz = isFist ? 0 : targetPositions[i3 + 2];
+
+            positions[i3] += (tx - positions[i3]) * 0.08;
+            positions[i3+1] += (ty - positions[i3+1]) * 0.08;
+            positions[i3+2] += (tz - positions[i3+2]) * 0.08;
+
+            if (isFist) {
+                colAttr.setXYZ(i, 1, 0.3, 0); // Orange when crushing
+            } else {
+                colAttr.setXYZ(i, c.r, c.g, c.b);
+            }
+        }
+        
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        particleSystem.rotation.y += 0.005;
+        renderer.render(scene, camera);
+        if(document.getElementById('loading')) document.getElementById('loading').remove();
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+</script>
+</body>
+</html>
